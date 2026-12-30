@@ -94,17 +94,13 @@ var exceptionCodeNameRe = regexp.MustCompile(`\(([A-Z][A-Z0-9_]+)\)`)
 // an exceptionNameHeader value.
 var exceptionCodeNameValueRe = regexp.MustCompile(`^[A-Z][A-Z0-9_]+$`)
 
-// newHTTPError builds the error for a non-200 HTTP response, best-effort
-// parsing the body as a ClickHouse exception. It never fails: when the body
-// does not look like a server exception, it falls back to a plain error
-// preserving the raw body text.
-func newHTTPError(statusCode int, headers http.Header, body []byte) *HTTPError {
-	// A failed streaming response (e.g. with buffered or compressed output)
-	// can carry partial result data before the exception — framed in an
-	// "__exception__" block, or appended as bare text. Extract the exception
-	// text so Message is not raw block bytes. In the bare case the anchor is
-	// the code the header vouches for; the exception sits at the end of the
-	// body, hence the last occurrence.
+// parseHTTPResponseException extracts a *Exception from an HTTP error response's
+// headers and body. A failed streaming response (e.g. with buffered or
+// compressed output) can carry partial result data before the exception — framed
+// in an "__exception__" block, or appended as bare text. In the bare case the
+// anchor is the code the header vouches for; the exception sits at the end of
+// the body, hence the last occurrence.
+func parseHTTPResponseException(headers http.Header, body []byte) *Exception {
 	text := string(body)
 	if msg, ok := exceptionTextFromBlock(text); ok {
 		text = msg
@@ -113,7 +109,15 @@ func newHTTPError(statusCode int, headers http.Header, body []byte) *HTTPError {
 			text = text[idx:]
 		}
 	}
-	if ex := parseHTTPException(text, headers.Get(exceptionCodeHeader), headers.Get(exceptionNameHeader)); ex != nil {
+	return parseHTTPException(text, headers.Get(exceptionCodeHeader), headers.Get(exceptionNameHeader))
+}
+
+// newHTTPError builds the error for a non-200 HTTP response, best-effort
+// parsing the body as a ClickHouse exception. It never fails: when the body
+// does not look like a server exception, it falls back to a plain error
+// preserving the raw body text.
+func newHTTPError(statusCode int, headers http.Header, body []byte) *HTTPError {
+	if ex := parseHTTPResponseException(headers, body); ex != nil {
 		return &HTTPError{StatusCode: statusCode, Err: ex}
 	}
 	return &HTTPError{StatusCode: statusCode, Err: fmt.Errorf("response body: %q", string(body))}

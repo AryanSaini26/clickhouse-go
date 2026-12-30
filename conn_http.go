@@ -918,6 +918,28 @@ func (h *httpConnect) executeRequest(req *http.Request) (*http.Response, error) 
 
 		return nil, newHTTPError(resp.StatusCode, resp.Header, msgBytes)
 	}
+
+	// With send_progress_in_http_headers=1 the server flushes HTTP 200 with
+	// the first progress header. If the query fails afterwards while headers
+	// are still open, ClickHouse reports the error code in
+	// X-ClickHouse-Exception-Code and writes the exception text to the body.
+	// Surface it as a bare *Exception (not *HTTPError) because StatusCode is 200.
+	if code := resp.Header.Get(exceptionCodeHeader); code != "" {
+		defer discardAndClose(resp.Body)
+		msgBytes, err := h.readRawResponse(resp)
+		if err != nil {
+			if ex := parseHTTPException("", code, resp.Header.Get(exceptionNameHeader)); ex != nil {
+				ex.Message = fmt.Sprintf("failed to read response body: %v", err)
+				return nil, ex
+			}
+			return nil, fmt.Errorf("failed to read exception response (code %s): %w", code, err)
+		}
+		if ex := parseHTTPResponseException(resp.Header, msgBytes); ex != nil {
+			return nil, ex
+		}
+		return nil, fmt.Errorf("query failed with exception code %s: %q", code, msgBytes)
+	}
+
 	return resp, nil
 }
 
