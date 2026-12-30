@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"slices"
 	"syscall"
@@ -66,6 +67,7 @@ func (c *connect) prepareBatch(ctx context.Context, release nativeTransportRelea
 		connAcquire:  connAcquire,
 		onProcess:    onProcess,
 		closeOnFlush: opts.CloseOnFlush,
+		insertSeq:    1,
 	}
 
 	if opts.ReleaseConnection {
@@ -83,6 +85,7 @@ type batch struct {
 	sent         bool // sent signalize that batch is send to ClickHouse.
 	released     bool // released signalize that conn was returned to pool and can't be used.
 	closeOnFlush bool // closeOnFlush signalize that batch should close query and release conn when use Flush
+	insertSeq    int  // 1-based sequence number of the current INSERT statement for deduplication token scoping
 	block        *proto.Block
 	connRelease  func(*connect, error)
 	connAcquire  func(context.Context) (*connect, error)
@@ -253,6 +256,24 @@ func (b *batch) Send() (err error) {
 	return nil
 }
 
+func deduplicationTokenOptions(options QueryOptions, insertSeq int) QueryOptions {
+	if insertSeq <= 1 || len(options.settings) == 0 {
+		return options
+	}
+	raw, ok := options.settings["insert_deduplication_token"]
+	if !ok {
+		return options
+	}
+	token, ok := raw.(string)
+	if !ok || token == "" {
+		return options
+	}
+	cloned := maps.Clone(options.settings)
+	cloned["insert_deduplication_token"] = fmt.Sprintf("%s-%d", token, insertSeq)
+	options.settings = cloned
+	return options
+}
+
 func (b *batch) resetConnection() (err error) {
 	// acquire a new conn
 	if b.conn, err = b.connAcquire(b.ctx); err != nil {
@@ -263,7 +284,7 @@ func (b *batch) resetConnection() (err error) {
 		b.released = false
 	}()
 
-	options := queryOptions(b.ctx)
+	options := deduplicationTokenOptions(queryOptions(b.ctx), b.insertSeq)
 	options.applyBatchAsyncInsertSettings()
 	if deadline, ok := b.ctx.Deadline(); ok {
 		b.conn.conn.SetDeadline(deadline)
@@ -305,6 +326,7 @@ func (b *batch) Flush() error {
 		}
 		if b.closeOnFlush {
 			b.release(b.closeQuery())
+			b.insertSeq++
 		}
 	}
 	b.block.Reset()
