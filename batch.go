@@ -9,7 +9,7 @@ import (
 // normalizeInsertQueryMatch captures the INSERT statement and its table name. It runs on
 // a query sanitizeInsertQuery has already stripped of comments, so it does not have to
 // skip them itself.
-var normalizeInsertQueryMatch = regexp.MustCompile(`(?i)(INSERT\s+INTO\s+([^(]+)(?:\s*\([^()]*(?:\([^()]*\)[^()]*)*\))?)(?:\s*VALUES)?`)
+var normalizeInsertQueryMatch = regexp.MustCompile(`(?is)^\s*(INSERT\s+INTO\s+([^(]+)(?:\s*\([^()]*(?:\([^()]*\)[^()]*)*\))?)(?:\s*VALUES)?\s*$`)
 var extractInsertColumnsMatch = regexp.MustCompile(`(?si)INSERT INTO .+\s\((?P<Columns>.+)\)$`)
 
 // extractInsertSettingsMatch captures a trailing SETTINGS clause. The `\w+\s*=`
@@ -92,7 +92,7 @@ func extractInsertQueryComponents(query string) (insertStmt string, tableName st
 	}
 
 	matches := normalizeInsertQueryMatch.FindStringSubmatch(sanitized)
-	if len(matches) == 0 {
+	if len(matches) == 0 || !isValidInsertTarget(strings.TrimSpace(matches[2])) {
 		// The query as given by the caller is reported, not the sanitized one, so the
 		// error still shows what was passed in.
 		err = fmt.Errorf("invalid INSERT query: %s", query)
@@ -117,6 +117,84 @@ func extractInsertQueryComponents(query string) (insertStmt string, tableName st
 	}
 
 	return
+}
+
+// isValidInsertTarget reports whether target is a valid ClickHouse INSERT target
+// (an optionally database-qualified table identifier, optionally preceded by TABLE,
+// or [TABLE] FUNCTION <name>). This rejects statements without a column list where
+// a trailing clause such as "SELECT ..." or "WITH ..." was captured after the table name.
+func isValidInsertTarget(target string) bool {
+	if target == "" {
+		return false
+	}
+	type tok struct {
+		text   string
+		quoted bool
+		isDot  bool
+	}
+	var tokens []tok
+	for i := 0; i < len(target); {
+		c := target[i]
+		if isBoundaryByte(c) {
+			i++
+			continue
+		}
+		if c == '.' {
+			tokens = append(tokens, tok{text: ".", isDot: true})
+			i++
+			continue
+		}
+		if c == '`' || c == '"' {
+			q := c
+			start := i
+			i++
+			for i < len(target) {
+				if target[i] == '\\' && i+1 < len(target) {
+					i += 2
+					continue
+				}
+				if target[i] == q {
+					i++
+					break
+				}
+				i++
+			}
+			if i == start+1 || target[i-1] != q {
+				return false
+			}
+			tokens = append(tokens, tok{text: target[start:i], quoted: true})
+			continue
+		}
+		start := i
+		for i < len(target) && !isBoundaryByte(target[i]) && target[i] != '.' && target[i] != '`' && target[i] != '"' {
+			i++
+		}
+		tokens = append(tokens, tok{text: target[start:i]})
+	}
+	if len(tokens) == 0 {
+		return false
+	}
+	// Strip optional leading TABLE [FUNCTION] or FUNCTION keywords.
+	idx := 0
+	if !tokens[idx].quoted && !tokens[idx].isDot && strings.EqualFold(tokens[idx].text, "TABLE") {
+		idx++
+		if idx == len(tokens) {
+			return false
+		}
+	}
+	if !tokens[idx].quoted && !tokens[idx].isDot && strings.EqualFold(tokens[idx].text, "FUNCTION") {
+		idx++
+		return idx == len(tokens)-1 && !tokens[idx].isDot
+	}
+	rest := tokens[idx:]
+	switch len(rest) {
+	case 1:
+		return !rest[0].isDot
+	case 3:
+		return !rest[0].isDot && rest[1].isDot && !rest[2].isDot
+	default:
+		return false
+	}
 }
 
 // sanitizeInsertQuery removes the parts of an INSERT statement that the batch does not

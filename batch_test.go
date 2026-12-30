@@ -1016,6 +1016,62 @@ INSERT INTO ` + "`_test_1345# $.ДБ`.`2. Таблица №2`" + ` (col1, col2)
 			expectedColumns:         []string{"col1", "my_weird,col2", "col3"},
 			expectedError:           false,
 		},
+		{
+			name:                    "Insert into a table named select",
+			query:                   "INSERT INTO select (col1, col2) VALUES (1, 2)",
+			expectedNormalizedQuery: "INSERT INTO select (col1, col2) FORMAT Native",
+			expectedTableName:       "select",
+			expectedColumns:         []string{"col1", "col2"},
+			expectedError:           false,
+		},
+		{
+			name:                    "Insert with explicit TABLE keyword",
+			query:                   "INSERT INTO TABLE db.table_name (col1, col2) VALUES (1, 2)",
+			expectedNormalizedQuery: "INSERT INTO TABLE db.table_name (col1, col2) FORMAT Native",
+			expectedTableName:       "TABLE db.table_name",
+			expectedColumns:         []string{"col1", "col2"},
+			expectedError:           false,
+		},
+		{
+			name:          "Reject INSERT INTO t (cols) SELECT with placeholders",
+			query:         "INSERT INTO ins_sel (id, num) SELECT ?, ? * 2",
+			expectedError: true,
+		},
+		{
+			name:          "Reject INSERT INTO t (cols) SELECT FROM src WHERE",
+			query:         "INSERT INTO ins_sel (id, num) SELECT id, num * 2 FROM src WHERE id = ? AND num = ?",
+			expectedError: true,
+		},
+		{
+			name:          "Reject INSERT INTO t SELECT without column list",
+			query:         "INSERT INTO ins_sel SELECT number, number FROM numbers(3)",
+			expectedError: true,
+		},
+		{
+			name:          "Reject INSERT INTO t SELECT with placeholders and no column list",
+			query:         "INSERT INTO ins_sel SELECT ?, ?",
+			expectedError: true,
+		},
+		{
+			name:          "Reject INSERT INTO t (cols) WITH ... SELECT",
+			query:         "INSERT INTO ins_sel (id, num) WITH x AS (SELECT 1) SELECT x, 2",
+			expectedError: true,
+		},
+		{
+			name:          "Reject INSERT INTO t (cols) SELECT with trailing FORMAT",
+			query:         "INSERT INTO ins_sel (id, num) SELECT 1, 2 FORMAT Native",
+			expectedError: true,
+		},
+		{
+			name:          "Reject INSERT INTO t (cols) SELECT with trailing SETTINGS",
+			query:         "INSERT INTO ins_sel (id, num) SELECT 1, 2 SETTINGS max_threads=1",
+			expectedError: true,
+		},
+		{
+			name:          "Reject INSERT INTO t (cols) FROM INFILE",
+			query:         "INSERT INTO ins_sel (id, num) FROM INFILE 'data.csv'",
+			expectedError: true,
+		},
 	}
 
 	for _, tc := range testCases {
